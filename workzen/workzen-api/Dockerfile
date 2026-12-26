@@ -10,6 +10,9 @@ ENV PORT=10000 \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libonig-dev unzip \
+    && if ! command -v usermod >/dev/null 2>&1; then apt-get install -y --no-install-recommends passwd; fi \
+    && if ! getent group 1000 >/dev/null 2>&1; then groupadd -g 1000 render-secrets; fi \
+    && usermod -a -G 1000 www-data \
     && docker-php-ext-install -j"$(nproc)" mbstring opcache pdo_mysql \
     && rm -rf /var/lib/apt/lists/*
 
