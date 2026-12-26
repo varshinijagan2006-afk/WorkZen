@@ -1,4 +1,4 @@
-FROM php:8.3-apache
+FROM php:8.4-apache
 
 ENV PORT=10000 \
     APP_ENV=production \
@@ -29,8 +29,10 @@ COPY . .
 COPY docker/apache-ports.conf /etc/apache2/ports.conf
 COPY docker/apache-vhost.conf /etc/apache2/sites-available/000-default.conf
 COPY docker/php-production.ini /usr/local/etc/php/conf.d/zz-production.ini
+COPY docker/render-entrypoint.sh /usr/local/bin/render-entrypoint
 
 RUN a2enmod rewrite headers \
+    && chmod 755 /usr/local/bin/render-entrypoint \
     && mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
     && composer dump-autoload --no-dev --optimize --no-scripts \
     && php artisan package:discover --ansi \
@@ -38,4 +40,4 @@ RUN a2enmod rewrite headers \
 
 EXPOSE 10000
 
-CMD ["apache2-foreground"]
+CMD ["render-entrypoint"]
