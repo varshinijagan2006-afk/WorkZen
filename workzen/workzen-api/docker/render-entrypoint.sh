@@ -28,6 +28,93 @@ log_migration_diagnostic() {
     printf '%s\n' "$1" || :
 }
 
+if table_diagnostic_output=$(php -d display_errors=0 -d log_errors=0 -r '
+$initialBufferLevel = ob_get_level();
+ob_start();
+try {
+    $projectRoot = getcwd();
+    require $projectRoot . "/vendor/autoload.php";
+    $app = require $projectRoot . "/bootstrap/app.php";
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+    $rows = Illuminate\Support\Facades\DB::connection("mysql")->select("SHOW TABLES");
+    $tables = [];
+    foreach ($rows as $row) {
+        $values = array_values((array) $row);
+        if (!isset($values[0]) || !is_string($values[0])) {
+            throw new RuntimeException("Unexpected SHOW TABLES result.");
+        }
+        $tables[] = $values[0];
+    }
+
+    while (ob_get_level() > $initialBufferLevel) {
+        ob_end_clean();
+    }
+
+    $result = json_encode(
+        ["tables" => $tables, "count" => count($tables)],
+        JSON_INVALID_UTF8_SUBSTITUTE
+    );
+    if ($result === false) {
+        throw new RuntimeException("Unable to encode table list.");
+    }
+    echo $result . PHP_EOL;
+} catch (Throwable $exception) {
+    while (ob_get_level() > $initialBufferLevel) {
+        ob_end_clean();
+    }
+
+    $errorCode = "";
+    $errorText = "";
+    for ($error = $exception; $error !== null; $error = $error->getPrevious()) {
+        $errorText .= " " . strtolower($error->getMessage());
+        if ($error instanceof PDOException && isset($error->errorInfo[1])) {
+            $errorCode = (string) $error->errorInfo[1];
+        } elseif ($errorCode === "" && is_numeric($error->getCode())) {
+            $errorCode = (string) $error->getCode();
+        }
+    }
+
+    if ($errorCode === "1045" || strpos($errorText, "access denied for user") !== false) {
+        $category = "credentials_rejected";
+    } elseif (
+        $errorCode === "2026"
+        || strpos($errorText, "ssl") !== false
+        || strpos($errorText, "tls") !== false
+        || strpos($errorText, "certificate") !== false
+    ) {
+        $category = "tls_failure";
+    } elseif ($errorCode === "1049" || strpos($errorText, "unknown database") !== false) {
+        $category = "database_not_found";
+    } elseif (
+        $errorCode === "2005"
+        || strpos($errorText, "getaddrinfo") !== false
+        || strpos($errorText, "unknown mysql server host") !== false
+    ) {
+        $category = "host_resolution_failure";
+    } elseif (
+        in_array($errorCode, ["2002", "2003", "2006", "2013"], true)
+        || strpos($errorText, "connection refused") !== false
+        || strpos($errorText, "timed out") !== false
+        || strpos($errorText, "can.t connect to mysql") !== false
+    ) {
+        $category = "connection_failure";
+    } else {
+        $category = "database_diagnostic_failure";
+    }
+
+    echo "ERROR_CATEGORY=$category" . PHP_EOL;
+}
+' 2>/dev/null); then
+    if [ -n "$table_diagnostic_output" ]; then
+        log_migration_diagnostic "$table_diagnostic_output"
+    else
+        log_migration_diagnostic "ERROR_CATEGORY=database_diagnostic_failure"
+    fi
+else
+    log_migration_diagnostic "ERROR_CATEGORY=database_diagnostic_failure"
+fi
+
 log_migration_diagnostic "=== TEMPORARY MIGRATION STATUS DIAGNOSTIC START ==="
 if diagnostic_output=$(php artisan migrate:status --database=mysql --no-ansi 2>&1); then
     diagnostic_status=0
