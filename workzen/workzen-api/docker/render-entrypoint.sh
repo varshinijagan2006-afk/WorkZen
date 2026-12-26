@@ -31,7 +31,11 @@ log_migration_diagnostic() {
 log_migration_diagnostic "=== TEMPORARY MIGRATION STATUS DIAGNOSTIC START ==="
 if diagnostic_output=$(php artisan migrate:status --database=mysql --no-ansi 2>&1); then
     diagnostic_status=0
-    if sanitized_output=$(printf '%s\n' "$diagnostic_output" | php -r '
+else
+    diagnostic_status=$?
+fi
+
+if sanitized_output=$(printf '%s\n' "$diagnostic_output" | DIAGNOSTIC_STATUS="$diagnostic_status" php -r '
 $environment = getenv();
 if (!is_array($environment)) {
     exit(1);
@@ -88,15 +92,58 @@ foreach (array_unique(array_filter($redactions, static function ($value) {
 })) as $secret) {
     $output = str_replace($secret, "[REDACTED]", $output);
 }
-fwrite(STDOUT, $output);
+
+if (getenv("DIAGNOSTIC_STATUS") === "0") {
+    fwrite(STDOUT, $output);
+    exit(0);
+}
+
+$sqlState = "unavailable";
+$errorCode = "unavailable";
+if (preg_match("/SQLSTATE\\[([A-Z0-9]{5})\\](?:\\s+\\[(\\d+)\\])?/i", $output, $matches)) {
+    $sqlState = strtoupper($matches[1]);
+    if (isset($matches[2])) {
+        $errorCode = $matches[2];
+    }
+}
+
+$lowerOutput = strtolower($output);
+if (strpos($lowerOutput, "access denied for user") !== false || $errorCode === "1045") {
+    $message = "MySQL rejected the connection credentials; values redacted.";
+} elseif (
+    strpos($lowerOutput, "ssl") !== false
+    || strpos($lowerOutput, "tls") !== false
+    || strpos($lowerOutput, "certificate") !== false
+    || $errorCode === "2026"
+) {
+    $message = "MySQL TLS negotiation or certificate validation failed; details redacted.";
+} elseif (strpos($lowerOutput, "unknown database") !== false || $errorCode === "1049") {
+    $message = "The configured MySQL database was not found; name redacted.";
+} elseif (
+    strpos($lowerOutput, "getaddrinfo") !== false
+    || strpos($lowerOutput, "unknown mysql server host") !== false
+    || $errorCode === "2005"
+) {
+    $message = "MySQL host name resolution failed; host redacted.";
+} elseif (
+    strpos($lowerOutput, "connection refused") !== false
+    || strpos($lowerOutput, "timed out") !== false
+    || strpos($lowerOutput, "can.t connect to mysql") !== false
+    || strpos($lowerOutput, "server has gone away") !== false
+    || in_array($errorCode, ["2002", "2003", "2006", "2013"], true)
+) {
+    $message = "Could not establish or maintain a MySQL connection; endpoint details redacted.";
+} elseif (strpos($lowerOutput, "migration table not found") !== false) {
+    $message = "Laravel migration repository table is missing.";
+} else {
+    $message = "Database diagnostic failed; unclassified details suppressed.";
+}
+
+fwrite(STDOUT, "SQLSTATE=$sqlState; code=$errorCode; message=$message" . PHP_EOL);
 ' 2>/dev/null); then
-        log_migration_diagnostic "$sanitized_output"
-    else
-        log_migration_diagnostic "Migration status succeeded; output suppressed because safe redaction failed."
-    fi
+    log_migration_diagnostic "$sanitized_output"
 else
-    diagnostic_status=$?
-    log_migration_diagnostic "Migration status failed; exception output suppressed to protect database credentials."
+    log_migration_diagnostic "Migration diagnostic output suppressed because safe parsing/redaction failed."
 fi
 
 log_migration_diagnostic "=== TEMPORARY MIGRATION STATUS DIAGNOSTIC EXIT STATUS: $diagnostic_status ==="
