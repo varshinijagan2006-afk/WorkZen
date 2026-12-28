@@ -254,5 +254,20 @@ if [ "${RUN_PRODUCTION_MIGRATIONS:-false}" = "true" ]; then
     fi
 fi
 
+# TEMPORARY: create the first production admin only when explicitly enabled.
+if [ "${RUN_ADMIN_BOOTSTRAP:-false}" = "true" ]; then
+    log_migration_diagnostic "ADMIN BOOTSTRAP STARTED"
+    if admin_bootstrap_output=$(php artisan workzen:bootstrap-admin --no-interaction 2>&1); then
+        unset admin_bootstrap_output
+        log_migration_diagnostic "ADMIN BOOTSTRAP COMPLETED"
+    else
+        admin_bootstrap_status=$?
+        unset admin_bootstrap_output
+        log_migration_diagnostic "ADMIN BOOTSTRAP FAILED (exit status: $admin_bootstrap_status); command output suppressed."
+        trap - PIPE || :
+        exit "$admin_bootstrap_status"
+    fi
+fi
+
 trap - PIPE || :
 exec apache2-foreground
