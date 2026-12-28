@@ -239,5 +239,20 @@ if [ "$diagnostic_status" -ne 0 ]; then
 fi
 log_migration_diagnostic "=== TEMPORARY MIGRATION STATUS DIAGNOSTIC END ==="
 
+# TEMPORARY: run production migrations only when explicitly enabled.
+if [ "${RUN_PRODUCTION_MIGRATIONS:-false}" = "true" ]; then
+    log_migration_diagnostic "PRODUCTION MIGRATIONS STARTED"
+    if migration_output=$(php artisan migrate --force --no-interaction 2>&1); then
+        unset migration_output
+        log_migration_diagnostic "PRODUCTION MIGRATIONS COMPLETED"
+    else
+        migration_status=$?
+        unset migration_output
+        log_migration_diagnostic "PRODUCTION MIGRATIONS FAILED (exit status: $migration_status); command output suppressed."
+        trap - PIPE || :
+        exit "$migration_status"
+    fi
+fi
+
 trap - PIPE || :
 exec apache2-foreground
